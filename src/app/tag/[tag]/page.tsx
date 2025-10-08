@@ -2,14 +2,17 @@ import { prisma } from "@/lib/prisma";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+// CORRECCIÓN: params ahora es Promise en Next.js 15
 interface TagPageParams {
-  params: {
+  params: Promise<{
     tag: string;
-  };
+  }>;
 }
 
 export default async function TagPage({ params }: TagPageParams) {
-  const tag = decodeURIComponent(params.tag);
+  // CORRECCIÓN: await params antes de usarlo
+  const resolvedParams = await params;
+  const tag = decodeURIComponent(resolvedParams.tag);
 
   const platos = await prisma.plato.findMany({
     where: {
@@ -48,7 +51,9 @@ export default async function TagPage({ params }: TagPageParams) {
 }
 
 export async function generateMetadata({ params }: TagPageParams) {
-  const tag = decodeURIComponent(params.tag);
+  // CORRECCIÓN: await params antes de usarlo
+  const resolvedParams = await params;
+  const tag = decodeURIComponent(resolvedParams.tag);
 
   return {
     title: `Platos con etiqueta: ${tag} | Dely Loco`,

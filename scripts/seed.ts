@@ -1,152 +1,96 @@
-// scripts/seed.ts
-import { PrismaClient } from '@prisma/client';
-// Import from your restaurant mock data (you'll need to create this)
-// import { categories as mockCategories, platos as mockPlatos } from "@/data/restaurant-mock-data"; 
+import { db } from "@/lib/db";
+import fs from "fs";
+import path from "path";
 
-// For now, let's use correct types from your existing types file
-import type { Plato, ProductImage, Category } from '@/types';
-
-const prisma = new PrismaClient();
-
-// Temporary mock data for restaurant - you can replace this with your actual restaurant data
-const mockCategories: Category[] = [
-  {
-    id: '1',
-    name: 'Platos Principales',
-    slug: 'platos-principales',
-    description: 'Deliciosos platos principales de la casa',
-    isPopular: true,
-  },
-  {
-    id: '2', 
-    name: 'Bebidas',
-    slug: 'bebidas',
-    description: 'Refrescantes bebidas naturales',
-    isPopular: true,
-  }
-];
-
-const mockPlatos: Plato[] = [
-  {
-    id: '1',
-    name: 'Bandeja Paisa',
-    slug: 'bandeja-paisa',
-    description: 'Tradicional bandeja paisa con frijoles, arroz, carne, chicharrón y más',
-    shortDescription: 'Plato típico antioqueño completo',
-    price: 25000,
-    available: true,
-    isFeatured: true,
-    tags: ['tradicional', 'completo'],
-    images: [],
-    categorySlug: 'platos-principales'
-  }
-];
+// Función helper para generar slug
+function generateSlug(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '') // Remover acentos
+    .replace(/[^a-z0-9]+/g, '-') // Reemplazar espacios y caracteres especiales con -
+    .replace(/^-+|-+$/g, ''); // Remover - al inicio y final
+}
 
 async function main() {
-  console.log('🌱 Iniciando carga de datos...');
+  const dataPath = path.join(process.cwd(), "data", "menu.json");
+  const file = fs.readFileSync(dataPath, "utf-8");
+  const data = JSON.parse(file);
 
-  try {
-    console.log('🧹 Limpiando datos existentes...');
-    await prisma.$transaction([
-      prisma.imagen.deleteMany(),
-      prisma.plato.deleteMany(),
-      prisma.categoria.deleteMany(),
-    ]);
+  let totalCategorias = 0;
+  let totalPlatos = 0;
+  let totalImagenes = 0;
+  let createdPlatosCount = 0;
+  let skippedPlatosCount = 0;
 
-    console.log('📂 Creando categorías...');
-    const createdCategories = await prisma.$transaction(
-      mockCategories.map(category => 
-        prisma.categoria.create({
-          data: {
-            nombre: category.name,
-            slug: category.slug,
-            descripcion: category.description,
-            esPopular: category.isPopular,
-          }
-        })
-      )
-    );
-    console.log(`✅ ${createdCategories.length} categorías creadas.`);
+  for (const categoria of data) {
+    totalCategorias++;
 
-    console.log('🍽️ Creando platos...');
-    let createdPlatosCount = 0;
-    let skippedPlatosCount = 0;
+    // Generar slug para la categoría
+    const categoriaSlug = generateSlug(categoria.nombre);
 
-    for (const platoData of mockPlatos) {
-      const categoriaSlug = platoData.categorySlug;
+    const categoriaDB = await db.categoria.upsert({
+      where: { slug: categoriaSlug }, // Cambiado: usar slug en lugar de nombre
+      update: {},
+      create: { 
+        nombre: categoria.nombre,
+        slug: categoriaSlug,
+        descripcion: categoria.descripcion || `Categoría de ${categoria.nombre}`,
+      },
+    });
 
-      if (!categoriaSlug) {
-        console.log(`⚠️ Categoría no definida para "${platoData.name}". Omitiendo.`);
-        skippedPlatosCount++;
-        continue;
-      }
-      
-      const categoriaDB = await prisma.categoria.findUnique({
-        where: { slug: categoriaSlug }
+    for (const plato of categoria.platos) {
+      totalPlatos++;
+
+      // Generar slug para el plato
+      const platoSlug = generateSlug(plato.nombre);
+
+      const existingPlato = await db.plato.findFirst({
+        where: { slug: platoSlug }, // Cambiado: buscar por slug
       });
 
-      if (!categoriaDB) {
-        console.log(`⚠️ Categoría con slug "${categoriaSlug}" no encontrada para el plato "${platoData.name}". Omitiendo.`);
+      if (existingPlato) {
         skippedPlatosCount++;
         continue;
       }
 
-      await prisma.$transaction(async (tx) => {
-        const nuevoPlato = await tx.plato.create({
-          data: {
-            nombre: platoData.name,
-            slug: platoData.slug,
-            descripcion: platoData.description,
-            descripcionCorta: platoData.shortDescription,
-            precio: platoData.price,
-            precioAnterior: platoData.originalPrice,
-            disponible: platoData.available,
-            destacado: platoData.isFeatured,
-            etiquetas: platoData.tags,
-            categoriaId: categoriaDB.id,
-          }
-        });
-
-        // Crear imágenes asociadas
-        if (platoData.images && platoData.images.length > 0) {
-          await tx.imagen.createMany({
-            data: platoData.images.map((imageObj: ProductImage) => ({
-              url: imageObj.url,
-              alt: imageObj.alt || `${platoData.name} - Imagen ${imageObj.order + 1}`,
-              orden: imageObj.order,
-              platoId: nuevoPlato.id,
-            }))
-          });
-        }
-        createdPlatosCount++;
-        console.log(`✅ Plato creado: ${platoData.name}`);
+      await db.plato.create({
+        data: {
+          nombre: plato.nombre,
+          slug: platoSlug, // Agregado: slug obligatorio
+          descripcion: plato.descripcion || `Delicioso ${plato.nombre}`, // Agregado: descripción obligatoria
+          descripcionCorta: plato.descripcionCorta || null,
+          precio: plato.precio,
+          precioAnterior: plato.precioAnterior || null,
+          disponible: plato.disponible ?? true,
+          destacado: plato.destacado ?? false,
+          etiquetas: plato.etiquetas || [],
+          categoriaId: categoriaDB.id,
+        },
       });
+
+      createdPlatosCount++;
+
+      if (plato.imagen) {
+        totalImagenes++;
+      }
     }
-
-    console.log('🎉 ¡Carga de datos completada!');
-    const [totalCategorias, totalPlatos, totalImagenes] = await Promise.all([
-      prisma.categoria.count(),
-      prisma.plato.count(),
-      prisma.imagen.count(),
-    ]);
-
-    console.log(`\n📊 Estadísticas:`);
-    console.log(`   Categorías: ${totalCategorias}`);
-    console.log(`   Platos: ${totalPlatos} (${skippedPlatosCount} omitidos)`);
-    console.log(`   Imágenes: ${totalImagenes}`);
-
-  } catch (error) {
-    console.error('❌ Error durante la carga de datos inicial (seed):', error);
-    throw error;
   }
+
+  console.log(`\n📊 Estadísticas:`);
+  console.log(`   Categorías: ${totalCategorias}`);
+  console.log(
+    `   Platos: ${totalPlatos} (${createdPlatosCount} creados, ${skippedPlatosCount} omitidos)`
+  );
+  console.log(`   Imágenes: ${totalImagenes}`);
 }
 
 main()
-  .catch((e) => {
-    console.error('❌ Error fatal en el script de seed:', e);
-    process.exit(1);
+  .then(async () => {
+    await db.$disconnect();
   })
-  .finally(async () => {
-    await prisma.$disconnect();
-    console.log('🌱 Carga de datos finalizada y conexión cerrada.');
+  .catch(async (e) => {
+    console.error(e);
+    await db.$disconnect();
+    process.exit(1);
   });
